@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # Run twice: once as Vercel does (UTC) and once far from Israel, so any
+      # date logic that leans on the process time zone fails here first.
+      - name: Tests (UTC)
+        run: npm test
+        env:
+          TZ: UTC
+      - name: Tests (UTC+14)
+        run: npm test
+        env:
+          TZ: Pacific/Kiritimati
