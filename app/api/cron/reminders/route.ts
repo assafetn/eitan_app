@@ -6,19 +6,12 @@ import { sendPushToMember, type PushPayload } from "@/lib/push";
 import type { OccurrenceOverride, Task } from "@/lib/types";
 import { taskEmoji } from "@/lib/emoji";
 import { buildChatDigest, buildChatReminder, type ChatPost } from "@/lib/eitan/chatPosts";
+import { formatHHMM, jerusalemClock, reminderWindow, timeToMinutes } from "@/lib/reminders/window";
 
 // web-push signs with Node crypto — never Edge.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// Must match the scheduler: the job runs every 5 minutes, and each run covers
-// the next 5. A reminder therefore fires at most 5 minutes early.
-const WINDOW_MINUTES = 5;
-// Also look BACK this far. A reminder created a few seconds after a run (e.g.
-// "remind me in 2 minutes" at 16:45:08 for 16:46) would otherwise fall between
-// runs and never fire. Everything is deduped (notification_log for pushes,
-// meta.dedupe_key for chat), so looking back can't double-send.
-const LOOKBACK_MINUTES = 15;
 const DEFAULT_DIGEST_TIME = "07:30";
 // Timed reminders arrive this long before their time (per-adult setting,
 // family_members.reminder_lead_minutes; migration 020 sets 30).
@@ -47,53 +40,6 @@ type PlannedNotification = {
   body: string;
   url: string;
 };
-
-// ── time helpers ─────────────────────────────────────────
-
-/** "HH:MM" / "HH:MM:SS" → minutes since midnight, or null if unparseable. */
-function timeToMinutes(value: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})/.exec(value);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h > 23 || min > 59) return null;
-  return h * 60 + min;
-}
-
-/** "H:MM" / "HH:MM:SS" → zero-padded "HH:MM". */
-function formatHHMM(value: string): string {
-  const m = /^(\d{1,2}):(\d{2})/.exec(value);
-  if (!m) return value;
-  return `${m[1].padStart(2, "0")}:${m[2]}`;
-}
-
-/**
- * Local wall-clock in Asia/Jerusalem. Uses the IANA zone via Intl so DST is
- * handled by the runtime — never a hardcoded UTC offset.
- */
-function jerusalemNow(): { todayISO: string; nowMinutes: number; iso: string } {
-  const now = new Date();
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Jerusalem",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
-
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  // Some engines render midnight as "24" under hour12:false.
-  const hour = Number(get("hour")) % 24;
-  const minute = Number(get("minute"));
-
-  return {
-    todayISO: `${get("year")}-${get("month")}-${get("day")}`,
-    nowMinutes: hour * 60 + minute,
-    iso: now.toISOString(),
-  };
-}
 
 // ── core ─────────────────────────────────────────────────
 
@@ -136,7 +82,7 @@ async function handle(request: Request): Promise<NextResponse> {
   const dry = url.searchParams.get("dry") === "1";
   const atParam = url.searchParams.get("at");
 
-  const clock = jerusalemNow();
+  const clock = jerusalemClock();
   let nowMinutes = clock.nowMinutes;
   let at: string | null = null;
 
@@ -152,10 +98,9 @@ async function handle(request: Request): Promise<NextResponse> {
   }
 
   const todayISO = clock.todayISO;
-  const windowEnd = nowMinutes + WINDOW_MINUTES;
-  // Deliberately does not wrap across midnight: a 23:55 window ends at 24:00 and
-  // simply matches nothing above 23:59; the look-back stops at 00:00 too.
-  const inWindow = (minutes: number) => minutes >= nowMinutes - LOOKBACK_MINUTES && minutes < windowEnd;
+  // Window rules (5 min ahead, 15 min look-back, no midnight wrap) live in
+  // lib/reminders/window.ts so they can be unit-tested.
+  const { windowEnd, inWindow, timedDue } = reminderWindow(nowMinutes);
 
   const errors: string[] = [];
   let supabase: SupabaseClient;
@@ -223,13 +168,6 @@ async function handle(request: Request): Promise<NextResponse> {
     return true; // no owner (shouldn't exist anymore): don't let it go silent
   }
 
-
-  // A timed reminder goes out once, anywhere from its fire time (due - lead)
-  // until shortly after it is due. So a task created less than `lead` minutes
-  // ahead ("remind me in 5 minutes") still fires on the next run instead of
-  // having already missed its early slot. Dedupe keys make it once only.
-  const timedDue = (dueMinutes: number, lead: number) =>
-    dueMinutes - lead < windowEnd && dueMinutes >= nowMinutes - LOOKBACK_MINUTES;
 
   /** "08:00 להוריד את הזבל" / "• לקנות חלב", plus "(שניכם)" when shared. */
   const digestLine = (t: Task, time: string | null) =>
