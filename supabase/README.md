@@ -54,5 +54,5 @@ supabase db push
 
 - Run `npm run dev`
 - Go to `http://localhost:3000` — you should be redirected to `/login`
-- Sign in with Assaf's Google account → redirected to `/tasks`
+- Sign in with Assaf's Google account → redirected to `/chat`
 - Sign in with any other Google account → redirected to `/no-access`
